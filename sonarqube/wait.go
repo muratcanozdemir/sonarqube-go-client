@@ -2,13 +2,16 @@ package sonarqube
 
 import (
 	"context"
+	"fmt"
 	"math/rand/v2"
 	"strings"
 	"time"
 )
 
 // PollPolicy controls the wait helpers. Intervals start at Initial, double
-// after every check (with jitter) and are capped at Max.
+// after every check (with jitter) and are capped at Max. A field that is zero or
+// negative takes its value from [DefaultPollPolicy]; a Max below Initial is
+// raised to Initial.
 type PollPolicy struct {
 	Initial time.Duration
 	Max     time.Duration
@@ -17,8 +20,20 @@ type PollPolicy struct {
 // DefaultPollPolicy starts at 1s and backs off to at most 15s between checks.
 var DefaultPollPolicy = PollPolicy{Initial: time.Second, Max: 15 * time.Second}
 
+func (p PollPolicy) withDefaults() PollPolicy {
+	if p.Initial <= 0 {
+		p.Initial = DefaultPollPolicy.Initial
+	}
+	if p.Max <= 0 {
+		p.Max = DefaultPollPolicy.Max
+	}
+	p.Max = max(p.Max, p.Initial)
+	return p
+}
+
 // poll calls check until it reports done, returns an error, or ctx ends.
 func (p PollPolicy) poll(ctx context.Context, check func() (bool, error)) error {
+	p = p.withDefaults()
 	interval := p.Initial
 	for {
 		done, err := check()
@@ -55,6 +70,9 @@ func (c *Client) WaitForTask(ctx context.Context, taskID string, p PollPolicy) (
 		res, _, err := c.Ce.Task(ctx, &CeTaskOptions{ID: taskID})
 		if err != nil {
 			return false, err
+		}
+		if res.Task == nil {
+			return false, fmt.Errorf("sonarqube: api/ce/task response for %q has no task", taskID)
 		}
 		task = res.Task
 		switch task.Status {
