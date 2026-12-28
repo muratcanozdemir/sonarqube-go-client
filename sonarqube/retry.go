@@ -3,6 +3,7 @@ package sonarqube
 import (
 	"context"
 	"errors"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"strconv"
@@ -90,14 +91,19 @@ func (p RetryPolicy) backoff(attempt int, resp *http.Response) time.Duration {
 			return min(d, p.MaxBackoff)
 		}
 	}
-	ceil := p.MinBackoff << min(attempt, 20)
-	if ceil <= 0 || ceil > p.MaxBackoff {
+	shift := min(attempt, 20)
+	ceil := p.MinBackoff << shift
+	if ceil <= 0 || ceil>>shift != p.MinBackoff || ceil > p.MaxBackoff {
 		ceil = p.MaxBackoff
 	}
 	if ceil <= 0 {
 		return 0
 	}
-	return time.Duration(rand.Int64N(int64(ceil) + 1)) //nolint:gosec // jitter, not a security value
+	n := int64(ceil)
+	if n < math.MaxInt64 {
+		n++ // include ceil itself
+	}
+	return time.Duration(rand.Int64N(n)) //nolint:gosec // jitter, not a security value
 }
 
 // retryAfter parses a Retry-After header (delay-seconds or HTTP-date).
@@ -106,6 +112,9 @@ func retryAfter(v string) (time.Duration, bool) {
 		return 0, false
 	}
 	if s, err := strconv.Atoi(v); err == nil && s >= 0 {
+		if int64(s) > int64(math.MaxInt64/time.Second) {
+			return math.MaxInt64, true // would overflow; the caller caps it
+		}
 		return time.Duration(s) * time.Second, true
 	}
 	if t, err := http.ParseTime(v); err == nil {

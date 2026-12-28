@@ -74,7 +74,8 @@ func WithSystemPasscode(passcode string) Option {
 	}
 }
 
-// WithHTTPClient replaces the default HTTP client (30s timeout).
+// WithHTTPClient replaces the default HTTP client (30s timeout). hc is copied,
+// not modified. See [NewClient] for how redirects are handled.
 func WithHTTPClient(hc *http.Client) Option {
 	return func(c *Client) error {
 		if hc == nil {
@@ -95,13 +96,23 @@ func WithUserAgent(ua string) Option {
 
 // NewClient returns a client for the SonarQube instance at baseURL, for
 // example "https://sonar.example.com" or "http://localhost:9000/sonar".
+//
+// A redirect that would turn a write into a GET (301, 302 or 303 answering a
+// POST, PATCH, PUT or DELETE) is not followed: the call returns an
+// *[ErrorResponse] with that status. Redirects that keep the method (307, 308)
+// are followed.
 func NewClient(baseURL string, opts ...Option) (*Client, error) {
 	u, err := url.Parse(strings.TrimSuffix(baseURL, "/"))
 	if err != nil {
-		return nil, fmt.Errorf("sonarqube: invalid base URL: %w", err)
+		var ue *url.Error
+		if !errors.As(err, &ue) || strings.Contains(baseURL, "@") {
+			// The cause can quote parts of a password.
+			return nil, fmt.Errorf("sonarqube: invalid base URL %q", redact(baseURL))
+		}
+		return nil, fmt.Errorf("sonarqube: invalid base URL %q: %w", baseURL, ue.Err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return nil, fmt.Errorf("sonarqube: base URL %q must use http or https", baseURL)
+		return nil, fmt.Errorf("sonarqube: base URL %q must use http or https", redact(baseURL))
 	}
 	c := &Client{
 		baseURL:    u,
@@ -115,8 +126,41 @@ func NewClient(baseURL string, opts ...Option) (*Client, error) {
 			return nil, err
 		}
 	}
+	c.httpClient = keepMethod(c.httpClient)
 	c.initServices()
 	return c, nil
+}
+
+// redact hides the user information of a URL that may not parse.
+func redact(raw string) string {
+	at := strings.LastIndex(raw, "@")
+	if at < 0 {
+		return raw
+	}
+	start := 0
+	if i := strings.Index(raw[:at], "://"); i >= 0 {
+		start = i + len("://")
+	}
+	return raw[:start] + "xxxxx" + raw[at:]
+}
+
+// keepMethod returns a copy of hc that does not follow a redirect which would
+// replace a write with a GET and so report success for a call never made.
+func keepMethod(hc *http.Client) *http.Client {
+	cp, next := *hc, hc.CheckRedirect
+	cp.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if first := via[0].Method; first != http.MethodGet && first != http.MethodHead && req.Method != first {
+			return http.ErrUseLastResponse
+		}
+		if next != nil {
+			return next(req, via)
+		}
+		if len(via) >= 10 { // the net/http default, lost by setting CheckRedirect
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &cp
 }
 
 // BaseURL returns the instance URL the client was created with.
@@ -237,6 +281,10 @@ func (c *Client) send(ctx context.Context, req *http.Request) (*Response, error)
 func (c *Client) newRequest(ctx context.Context, r *Request) (*http.Request, error) {
 	path := r.Path
 	for k, v := range r.PathParams {
+		// Escaping leaves dot segments intact, and they change the path.
+		if v == "." || v == ".." {
+			return nil, fmt.Errorf("sonarqube: invalid path parameter %s: %q", k, v)
+		}
 		path = strings.ReplaceAll(path, "{"+k+"}", url.PathEscape(v))
 	}
 	if strings.Contains(path, "{") {
