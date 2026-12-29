@@ -33,7 +33,12 @@ func TestWebhooks(t *testing.T) {
 	proj := newProject(t, "it-hook")
 	wh := ok(c.Webhooks.Create(ctx, &sq.WebhooksCreateOptions{Name: "it", URL: "https://example.com/hook", Project: proj, Secret: "s3cr3t-s3cr3t-s3cr3t"})).must(t)
 	key := wh.Webhook.Key
-	ok(c.Webhooks.List(ctx, &sq.WebhooksListOptions{Project: proj})).must(t)
+	// The server ignores a parameter it does not know and still succeeds, so
+	// read back what was written: the project and the secret are optional.
+	listed := ok(c.Webhooks.List(ctx, &sq.WebhooksListOptions{Project: proj})).must(t).Webhooks
+	if len(listed) != 1 || listed[0].Key != key || !listed[0].HasSecret {
+		t.Errorf("webhooks of %s: want one, %s, with a secret; got %d: %+v", proj, key, len(listed), listed)
+	}
 	done(c.Webhooks.Update(ctx, &sq.WebhooksUpdateOptions{Webhook: key, Name: "it2", URL: "https://example.com/hook2"})).must(t)
 	ok(c.Webhooks.Deliveries(ctx, &sq.WebhooksDeliveriesOptions{Webhook: key})).must(t)
 	// No analysis ran for this project, so there is no delivery to show.
