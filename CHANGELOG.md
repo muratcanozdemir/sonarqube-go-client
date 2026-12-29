@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.4](https://github.com/muratcanozdemir/sonarqube-go-client/compare/v1.0.3...v1.0.4) (2026-12-29)
+
+
+### Bug Fixes
+
+* stop writes being dropped on redirect, and six other client defects ([#16](https://github.com/muratcanozdemir/sonarqube-go-client/issues/16)) ([8c0c460](https://github.com/muratcanozdemir/sonarqube-go-client/commit/8c0c4608cc565da7188fd19573d848111796873e))
+
 ## [1.0.3](https://github.com/muratcanozdemir/sonarqube-go-client/compare/v1.0.2...v1.0.3) (2026-11-15)
 
 
